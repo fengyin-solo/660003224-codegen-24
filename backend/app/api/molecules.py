@@ -1,7 +1,16 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from app.services.admet import parse_smiles, compute_admet
+from app.models.molecule import (
+    ToxicityReview, ToxicityReviewCreate, ToxicityReviewUpdate,
+    ReviewStatus, ReviewConclusion
+)
+from datetime import datetime
+from typing import List, Optional
 
 router = APIRouter()
+
+REVIEWS: List[ToxicityReview] = []
+_next_review_id = 1
 
 MOLECULES = [
     {"id": 1, "name": "阿司匹林", "smiles": "CC(=O)Oc1ccccc1C(=O)O", "formula": "C9H8O4", "mw": 180.16, "logP": 1.19, "category": "解热镇痛"},
@@ -49,3 +58,61 @@ def get_admet(mol_id: int):
 def parse_smiles_endpoint(smiles: str):
     atoms, bonds = parse_smiles(smiles)
     return {"atoms": atoms, "bonds": bonds}
+
+@router.post("/reviews", response_model=ToxicityReview)
+def create_review(review: ToxicityReviewCreate):
+    global _next_review_id
+    mol = next((m for m in MOLECULES if m["id"] == review.molecule_id), None)
+    if not mol:
+        raise HTTPException(status_code=404, detail="Molecule not found")
+    new_review = ToxicityReview(
+        id=_next_review_id,
+        molecule_id=review.molecule_id,
+        reviewer=review.reviewer,
+        comment=review.comment,
+        status=ReviewStatus.PENDING,
+        created_at=datetime.now()
+    )
+    _next_review_id += 1
+    REVIEWS.append(new_review)
+    return new_review
+
+@router.get("/reviews", response_model=List[ToxicityReview])
+def list_reviews(
+    molecule_id: Optional[int] = Query(None, description="按分子ID筛选"),
+    status: Optional[ReviewStatus] = Query(None, description="按复核状态筛选")
+):
+    result = REVIEWS
+    if molecule_id is not None:
+        result = [r for r in result if r.molecule_id == molecule_id]
+    if status is not None:
+        result = [r for r in result if r.status == status]
+    return sorted(result, key=lambda r: r.created_at, reverse=True)
+
+@router.get("/reviews/{review_id}", response_model=ToxicityReview)
+def get_review(review_id: int):
+    review = next((r for r in REVIEWS if r.id == review_id), None)
+    if not review:
+        raise HTTPException(status_code=404, detail="Review not found")
+    return review
+
+@router.patch("/reviews/{review_id}", response_model=ToxicityReview)
+def update_review(review_id: int, update: ToxicityReviewUpdate):
+    global REVIEWS
+    review = next((r for r in REVIEWS if r.id == review_id), None)
+    if not review:
+        raise HTTPException(status_code=404, detail="Review not found")
+    update_data = update.model_dump(exclude_unset=True)
+    for key, value in update_data.items():
+        setattr(review, key, value)
+    review.updated_at = datetime.now()
+    return review
+
+@router.delete("/reviews/{review_id}")
+def delete_review(review_id: int):
+    global REVIEWS
+    review = next((r for r in REVIEWS if r.id == review_id), None)
+    if not review:
+        raise HTTPException(status_code=404, detail="Review not found")
+    REVIEWS = [r for r in REVIEWS if r.id != review_id]
+    return {"message": "Review deleted successfully"}
